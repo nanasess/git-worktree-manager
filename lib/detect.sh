@@ -66,8 +66,13 @@ list_task_repo_dirs() {
 # `list` always agree on the set of valid task names. Prints nothing when no
 # worktrees exist.
 #
-# The find depth/prune rationale is the same as in cmd_list: cap descent so we
-# do not walk into each worktree's working tree (node_modules, target, ...).
+# Task directories are found by walking the worktrees base and stopping at the
+# first directory that is a task: one holding a `.git` (single repo) or one
+# with a sub-repo holding a `.git` (multi repo). The walk never descends into a
+# task, so git repositories nested inside a worktree's working tree (vendored
+# plugins, node_modules, ...) are not mistaken for tasks, and large working
+# trees are not scanned. Broken worktrees (a stale `.git` gitdir pointer) are
+# still listed: only the presence of `.git` is checked, git is not invoked.
 list_all_task_names() {
     local worktrees_base
     worktrees_base="$(get_worktrees_base)"
@@ -76,31 +81,145 @@ list_all_task_names() {
     local single=false
     is_single_repo && single=true
 
-    local names=()
-    local git_marker
-    while IFS= read -r git_marker; do
-        local repo_dir="${git_marker%/*}"
-        local relative="${repo_dir#"$worktrees_base"/}"
+    {
+        _collect_task_dirs "$worktrees_base" "" "$single" 1
+        _registered_task_names "$worktrees_base" "$single"
+    } | LC_ALL=C sort -u
+}
 
-        local task_name
-        if [ "$single" = true ]; then
-            task_name="$relative"
-        else
-            task_name="${relative%/*}"
+# Print the task names of the worktrees registered in the project's
+# repositories, one per line. The filesystem walk stops at the first task
+# directory, so this is what surfaces a task created inside another task's
+# directory (e.g. "feature/child" inside "feature") without scanning the
+# working trees themselves.
+_registered_task_names() {
+    local worktrees_base="$1"
+    local single="$2"
+    local physical_base
+    physical_base="$(cd "$worktrees_base" && pwd -P)"
+
+    local path repo_path branch
+    while IFS=$'\t' read -r path repo_path branch; do
+        # Stale registrations (directory removed by hand) are not tasks.
+        [ -e "${path}/.git" ] || continue
+        worktree_path_to_task "$path" "$worktrees_base" "$physical_base" "$single" || true
+    done < <(list_registered_worktrees)
+}
+
+# Print the task name for a registered worktree <path>, or return 1 when the
+# path is not under the worktrees base. git records worktree paths with
+# symlinks resolved (e.g. /var -> /private/var on macOS), so the physical base
+# is matched as well as the logical one.
+worktree_path_to_task() {
+    local path="$1"
+    local worktrees_base="$2"
+    local physical_base="$3"
+    local single="$4"
+
+    local relative
+    case "$path" in
+        "${physical_base}/"*) relative="${path#"${physical_base}"/}" ;;
+        "${worktrees_base}/"*) relative="${path#"${worktrees_base}"/}" ;;
+        *) return 1 ;;
+    esac
+
+    if [ "$single" = true ]; then
+        printf '%s\n' "$relative"
+    else
+        # Multi repo: <task>/<sub-repo>.
+        case "$relative" in */*) ;; *) return 1 ;; esac
+        printf '%s\n' "${relative%/*}"
+    fi
+}
+
+# Directory depth (relative to the worktrees base) up to which task directories
+# are searched. Task names may contain slashes (e.g. "feature/foo").
+TASK_DIR_MAX_DEPTH=5
+
+# Print the task names found under <dir> (whose name relative to the worktrees
+# base is <relative>, empty for the base itself), one per line.
+_collect_task_dirs() {
+    local dir="$1"
+    local relative="$2"
+    local single="$3"
+    local depth="$4"
+
+    local child child_relative
+    for child in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+        [ -d "$child" ] || continue
+        [ -L "$child" ] && continue
+        child_relative="${relative:+${relative}/}${child##*/}"
+
+        if is_task_dir "$child" "$single"; then
+            printf '%s\n' "$child_relative"
+        elif [ "$depth" -lt "$TASK_DIR_MAX_DEPTH" ]; then
+            _collect_task_dirs "$child" "$child_relative" "$single" $((depth + 1))
         fi
+    done
+}
 
-        local found=false existing
-        for existing in "${names[@]}"; do
-            if [ "$existing" = "$task_name" ]; then
-                found=true
-                break
-            fi
-        done
-        [ "$found" = false ] && names+=("$task_name")
-    done < <(find "$worktrees_base" -mindepth 2 -maxdepth 6 -name ".git" -prune -print 2>/dev/null | sort)
+# Return 0 if <dir> is a task directory.
+# Single repo: <dir> itself is a worktree.
+# Multi repo: some immediate subdirectory of <dir> is a worktree.
+is_task_dir() {
+    local dir="$1"
+    local single="$2"
 
-    [ ${#names[@]} -eq 0 ] && return 0
-    printf '%s\n' "${names[@]}"
+    [ -e "$dir/.git" ] && return 0
+    [ "$single" = true ] && return 1
+
+    local sub
+    for sub in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+        [ -d "$sub" ] || continue
+        [ -e "$sub/.git" ] && return 0
+    done
+    return 1
+}
+
+# Print "<worktree path>\t<repository path>\t<branch>" for every worktree
+# registered in the project's repositories, one per line; <repository path> is
+# the repository it is registered in, <branch> is empty for a detached HEAD.
+# Paths are those git records (absolute, symlinks resolved). One
+# `git worktree list` per repository, so this is cheap even with many
+# worktrees. Registrations can be stale: callers must check the directory.
+list_registered_worktrees() {
+    local project_root
+    project_root="$(get_project_root)"
+
+    local repo line path branch
+    for repo in $(list_git_repos); do
+        path="" branch=""
+        while IFS= read -r line; do
+            case "$line" in
+                "worktree "*) path="${line#worktree }" ;;
+                "branch refs/heads/"*) branch="${line#branch refs/heads/}" ;;
+                "")
+                    [ -n "$path" ] && printf '%s\t%s\t%s\n' "$path" "${project_root}/${repo}" "$branch"
+                    path="" branch=""
+                    ;;
+            esac
+        done < <(git -C "${project_root}/${repo}" worktree list --porcelain 2>/dev/null || true)
+        [ -n "$path" ] && printf '%s\t%s\t%s\n' "$path" "${project_root}/${repo}" "$branch"
+    done
+    return 0
+}
+
+# Return 0 if <path> is a worktree of the repository at <repo_path>, i.e. both
+# share the same git common directory. A registration can outlive its
+# directory, which may then be re-created as an unrelated repository (even on
+# the same branch name); this tells the two apart. Forks git, so call it only
+# for a few candidates, not for every worktree.
+worktree_belongs_to_repo() {
+    local path="$1"
+    local repo_path="$2"
+
+    local common expected
+    common="$(git -C "$path" rev-parse --git-common-dir 2>/dev/null)" || return 1
+    expected="$(git -C "$repo_path" rev-parse --git-common-dir 2>/dev/null)" || return 1
+    # rev-parse may print a path relative to -C; compare physical paths.
+    common="$(cd "$path" && cd "$common" && pwd -P)" || return 1
+    expected="$(cd "$repo_path" && cd "$expected" && pwd -P)" || return 1
+    [ "$common" = "$expected" ]
 }
 
 # Get the main (bare) repository path for a given worktree repo directory

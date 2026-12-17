@@ -66,6 +66,7 @@ worktree completion <bash|zsh>
 - 引数なしは `fzf` があり端末が接続されていればインタラクティブ選択、無ければ worktree 名一覧を表示。
 - シェル統合なしで `worktree switch <name>` を実行した場合は解決パスを表示するだけ (cd はしない)。`_WORKTREE_SHELL_WRAPPED` が未設定かつ stdout が端末のときは統合を促すヒントを stderr に出す。
 - 実装は `lib/cmd_switch.sh` の `cmd_switch` (解決) / `cmd_shell_init` (シェル関数出力) / `resolve_switch_target` (非 URL の解決) / `resolve_task_name` (prefix/substring マッチング) / `resolve_url_to_task` (URL 解決) / `find_tasks_by_branch` (ブランチ→タスク) / `find_tasks_for_issue` (issue→リンク PR/ブランチ→タスク) と、`lib/detect.sh` の `list_all_task_names` (タスク名列挙、`list` と共有) に集約。ブランチ/issue 解決はローカル git 読み取り (`find_tasks_by_branch`) と `gh` (`find_tasks_for_issue`, PR head 取得) を使う。
+- **タスクの列挙とブランチ照合の性能**: `list_all_task_names` は worktrees base を走査し、タスクディレクトリ (単一リポ: `.git` を持つ / マルチリポ: 直下のサブリポが `.git` を持つ) を見つけたらその中へは**降りない**。`find -name .git` で拾うと worktree 内の入れ子リポ (`vendor/`・`plugin_repos/` 等) までタスク扱いになり、O(n²) の重複除去と相まって worktree 数十個で `switch` が 10 秒を超えていた。broken worktree も一覧に出す必要があるため、列挙の主体は `git worktree list` ではなくファイルシステム走査とする。ただし走査はタスクで止まるので、別タスクのディレクトリ内に作ったタスク (`feature` の中の `feature/child`) は届かない。これは各リポジトリの `git worktree list --porcelain` に登録された worktree (`.git` が残っているもの) を合わせて補う (`_registered_task_names`)。一方 `find_tasks_by_branch` はリポジトリごとに `git worktree list --porcelain` を 1 回だけ呼んでパス→ブランチを得る (タスクごとに git を fork しない)。git が記録するパスは symlink 解決済み (macOS の `/var` → `/private/var`) なので、`pwd -P` の物理パスとも照合する。
 
 `switch` は人間がシェルで `cd` するためのコマンドで、サブエージェント (Bash 呼び出しごとに CWD が独立) には適さないため、Claude Code 用の Skill は提供しない。
 

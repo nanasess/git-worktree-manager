@@ -109,6 +109,50 @@ teardown_file() {
     [ "$output" = "feature/slash-test" ]
 }
 
+# Regression: git repositories nested inside a worktree's working tree (e.g.
+# vendored plugins) must not be listed as tasks of their own.
+@test "list --names-only: ignores git repos nested inside a worktree" {
+    cd "$SINGLE_REPO_DIR"
+    local nested="${WORKTREES_DIR}/feature/slash-test/vendor/acme/plugin"
+    mkdir -p "$nested"
+    git -C "$nested" init --quiet
+
+    run "$WORKTREE_CMD" list --names-only
+    rm -rf "${WORKTREES_DIR}/feature/slash-test/vendor"
+    assert_success
+    [ "$output" = "feature/slash-test" ]
+}
+
+# A task created inside another task's directory ("nest/child" inside "nest",
+# with a branch prefix so the git refs do not clash)
+# is not reached by the filesystem walk, which stops at "nest"; it must still
+# be listed and resolvable through the worktrees registered in git.
+@test "list --names-only: lists a task created inside another task" {
+    cd "$SINGLE_REPO_DIR"
+    run "$WORKTREE_CMD" create nest --no-install
+    assert_success
+    run "$WORKTREE_CMD" create nest/child --branch-prefix child/ --no-install
+    assert_success
+
+    run "$WORKTREE_CMD" list --names-only
+    assert_success
+    [ "$output" = "$(printf 'feature/slash-test\nnest\nnest/child')" ]
+
+    run "$WORKTREE_CMD" switch nest/child
+    assert_success
+    assert_output "${WORKTREES_DIR}/nest/child"
+}
+
+@test "cleanup: removes nested tasks" {
+    cd "$SINGLE_REPO_DIR"
+    run "$WORKTREE_CMD" cleanup nest/child --force --delete-branches
+    assert_success
+    run "$WORKTREE_CMD" cleanup nest --force --delete-branches
+    assert_success
+    run "$WORKTREE_CMD" list --names-only
+    [ "$output" = "feature/slash-test" ]
+}
+
 # switch: resolution prints the worktree path on stdout (the shell function
 # installed by `shell-init` is what turns that into a real `cd`).
 @test "switch: exact name resolves to worktree path" {
@@ -131,6 +175,40 @@ teardown_file() {
     assert_failure
     assert_output --partial "No worktree matches: 'no-such-worktree'"
     assert_output --partial "feature/slash-test"
+}
+
+# Regression: a worktree directory removed by hand and re-created as an
+# unrelated repository leaves a stale registration in the main repo. Its old
+# branch must not resolve to the re-created directory.
+@test "switch: stale worktree registration does not match a re-created dir" {
+    cd "$SINGLE_REPO_DIR"
+    run "$WORKTREE_CMD" create stale-task --branch-prefix old/ --no-install
+    assert_success
+    rm -rf "${WORKTREES_DIR}/stale-task"
+    git init --quiet -b new "${WORKTREES_DIR}/stale-task"
+
+    run "$WORKTREE_CMD" switch old/stale-task
+    rm -rf "${WORKTREES_DIR}/stale-task"
+    git -C "$SINGLE_REPO_DIR" worktree prune
+    git -C "$SINGLE_REPO_DIR" branch -D old/stale-task >/dev/null
+    assert_failure
+}
+
+# Same as above, but the unrelated repository is re-created on the very branch
+# name of the stale registration: the branch alone cannot tell them apart, the
+# directory must belong to the registering repository.
+@test "switch: stale worktree registration does not match a re-created dir on the same branch" {
+    cd "$SINGLE_REPO_DIR"
+    run "$WORKTREE_CMD" create stale-task --branch-prefix old/ --no-install
+    assert_success
+    rm -rf "${WORKTREES_DIR}/stale-task"
+    git init --quiet -b old/stale-task "${WORKTREES_DIR}/stale-task"
+
+    run "$WORKTREE_CMD" switch old/stale-task
+    rm -rf "${WORKTREES_DIR}/stale-task"
+    git -C "$SINGLE_REPO_DIR" worktree prune
+    git -C "$SINGLE_REPO_DIR" branch -D old/stale-task >/dev/null
+    assert_failure
 }
 
 @test "switch -: without shell integration fails with a hint" {
