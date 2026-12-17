@@ -109,6 +109,20 @@ teardown_file() {
     [ "$output" = "feature/slash-test" ]
 }
 
+# Regression: git repositories nested inside a worktree's working tree (e.g.
+# vendored plugins) must not be listed as tasks of their own.
+@test "list --names-only: ignores git repos nested inside a worktree" {
+    cd "$SINGLE_REPO_DIR"
+    local nested="${WORKTREES_DIR}/feature/slash-test/vendor/acme/plugin"
+    mkdir -p "$nested"
+    git -C "$nested" init --quiet
+
+    run "$WORKTREE_CMD" list --names-only
+    rm -rf "${WORKTREES_DIR}/feature/slash-test/vendor"
+    assert_success
+    [ "$output" = "feature/slash-test" ]
+}
+
 # switch: resolution prints the worktree path on stdout (the shell function
 # installed by `shell-init` is what turns that into a real `cd`).
 @test "switch: exact name resolves to worktree path" {

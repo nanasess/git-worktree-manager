@@ -66,8 +66,13 @@ list_task_repo_dirs() {
 # `list` always agree on the set of valid task names. Prints nothing when no
 # worktrees exist.
 #
-# The find depth/prune rationale is the same as in cmd_list: cap descent so we
-# do not walk into each worktree's working tree (node_modules, target, ...).
+# Task directories are found by walking the worktrees base and stopping at the
+# first directory that is a task: one holding a `.git` (single repo) or one
+# with a sub-repo holding a `.git` (multi repo). The walk never descends into a
+# task, so git repositories nested inside a worktree's working tree (vendored
+# plugins, node_modules, ...) are not mistaken for tasks, and large working
+# trees are not scanned. Broken worktrees (a stale `.git` gitdir pointer) are
+# still listed: only the presence of `.git` is checked, git is not invoked.
 list_all_task_names() {
     local worktrees_base
     worktrees_base="$(get_worktrees_base)"
@@ -76,31 +81,70 @@ list_all_task_names() {
     local single=false
     is_single_repo && single=true
 
-    local names=()
-    local git_marker
-    while IFS= read -r git_marker; do
-        local repo_dir="${git_marker%/*}"
-        local relative="${repo_dir#"$worktrees_base"/}"
+    _collect_task_dirs "$worktrees_base" "" "$single" 1 | LC_ALL=C sort
+}
 
-        local task_name
-        if [ "$single" = true ]; then
-            task_name="$relative"
-        else
-            task_name="${relative%/*}"
+# Directory depth (relative to the worktrees base) up to which task directories
+# are searched. Task names may contain slashes (e.g. "feature/foo").
+TASK_DIR_MAX_DEPTH=5
+
+# Print the task names found under <dir> (whose name relative to the worktrees
+# base is <relative>, empty for the base itself), one per line.
+_collect_task_dirs() {
+    local dir="$1"
+    local relative="$2"
+    local single="$3"
+    local depth="$4"
+
+    local child child_relative
+    for child in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+        [ -d "$child" ] || continue
+        [ -L "$child" ] && continue
+        child_relative="${relative:+${relative}/}${child##*/}"
+
+        if is_task_dir "$child" "$single"; then
+            printf '%s\n' "$child_relative"
+        elif [ "$depth" -lt "$TASK_DIR_MAX_DEPTH" ]; then
+            _collect_task_dirs "$child" "$child_relative" "$single" $((depth + 1))
         fi
+    done
+}
 
-        local found=false existing
-        for existing in "${names[@]}"; do
-            if [ "$existing" = "$task_name" ]; then
-                found=true
-                break
-            fi
-        done
-        [ "$found" = false ] && names+=("$task_name")
-    done < <(find "$worktrees_base" -mindepth 2 -maxdepth 6 -name ".git" -prune -print 2>/dev/null | sort)
+# Return 0 if <dir> is a task directory.
+# Single repo: <dir> itself is a worktree.
+# Multi repo: some immediate subdirectory of <dir> is a worktree.
+is_task_dir() {
+    local dir="$1"
+    local single="$2"
 
-    [ ${#names[@]} -eq 0 ] && return 0
-    printf '%s\n' "${names[@]}"
+    [ -e "$dir/.git" ] && return 0
+    [ "$single" = true ] && return 1
+
+    local sub
+    for sub in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+        [ -d "$sub" ] || continue
+        [ -e "$sub/.git" ] && return 0
+    done
+    return 1
+}
+
+# Print "<worktree path> <branch>" for every worktree of the project's
+# repositories that has a branch checked out, one per line. Paths are those
+# git records (absolute, symlinks resolved). One `git worktree list` per
+# repository, so this is cheap even with many worktrees.
+list_worktree_branches() {
+    local project_root
+    project_root="$(get_project_root)"
+
+    local repo line path=""
+    for repo in $(list_git_repos); do
+        while IFS= read -r line; do
+            case "$line" in
+                "worktree "*) path="${line#worktree }" ;;
+                "branch refs/heads/"*) printf '%s %s\n' "$path" "${line#branch refs/heads/}" ;;
+            esac
+        done < <(git -C "${project_root}/${repo}" worktree list --porcelain 2>/dev/null || true)
+    done
 }
 
 # Get the main (bare) repository path for a given worktree repo directory

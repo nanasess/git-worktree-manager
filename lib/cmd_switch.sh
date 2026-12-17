@@ -119,35 +119,47 @@ task_name_exists() {
 # when the task directory is not named after the branch — e.g. a worktree made
 # with `--branch-prefix` (task "fix-bug", branch "nanasess/fix-bug") or a PR
 # checkout (task "pr-<N>", branch = the PR head ref). Uses only local git reads
-# (no network), so it is cheap to run across many worktrees.
+# (no network): one `git worktree list` per repository, not one git call per
+# worktree, so it stays cheap with many worktrees.
 find_tasks_by_branch() {
     local branch="$1"
     [ -z "$branch" ] && return 1
 
     local worktrees_base
     worktrees_base="$(get_worktrees_base)"
+    [ -d "$worktrees_base" ] || return 1
+    # git records worktree paths with symlinks resolved (e.g. /var ->
+    # /private/var on macOS), so compare against the physical base too.
+    local physical_base
+    physical_base="$(cd "$worktrees_base" && pwd -P)"
 
-    local matches=() task_name
-    while IFS= read -r task_name; do
-        [ -z "$task_name" ] && continue
-        local task_dir="${worktrees_base}/${task_name}"
-        local repo_dirs_str
-        repo_dirs_str="$(list_task_repo_dirs "$task_dir")"
-        [ -z "$repo_dirs_str" ] && continue
-        local repo_dirs
-        read -ra repo_dirs <<< "$repo_dirs_str"
-        local repo_dir
-        for repo_dir in "${repo_dirs[@]}"; do
-            # Skip broken worktrees; they cannot report a branch.
-            git -C "$repo_dir" rev-parse --git-dir >/dev/null 2>&1 || continue
-            local b
-            b="$(git -C "$repo_dir" branch --show-current 2>/dev/null || true)"
-            if [ "$b" = "$branch" ]; then
-                matches+=("$task_name")
-                break
-            fi
-        done
-    done < <(list_all_task_names)
+    local single=false
+    is_single_repo && single=true
+
+    local matches=() seen=" " line path b relative task_name
+    while IFS= read -r line; do
+        path="${line% *}"
+        b="${line##* }"
+        [ "$b" = "$branch" ] || continue
+        case "$path" in
+            "${physical_base}/"*) relative="${path#"${physical_base}"/}" ;;
+            "${worktrees_base}/"*) relative="${path#"${worktrees_base}"/}" ;;
+            *) continue ;;
+        esac
+        # Stale entries (directory removed by hand) are not worktrees anymore.
+        [ -d "$path" ] || continue
+        if [ "$single" = true ]; then
+            task_name="$relative"
+        else
+            # Multi repo: <task>/<sub-repo>.
+            case "$relative" in */*) ;; *) continue ;; esac
+            task_name="${relative%/*}"
+        fi
+        case "$seen" in
+            *" ${task_name} "*) ;;
+            *) matches+=("$task_name"); seen+="${task_name} " ;;
+        esac
+    done < <(list_worktree_branches)
 
     [ ${#matches[@]} -eq 0 ] && return 1
     printf '%s\n' "${matches[@]}"
