@@ -194,6 +194,23 @@ teardown_file() {
     assert_failure
 }
 
+# Same as above, but the unrelated repository is re-created on the very branch
+# name of the stale registration: the branch alone cannot tell them apart, the
+# directory must belong to the registering repository.
+@test "switch: stale worktree registration does not match a re-created dir on the same branch" {
+    cd "$SINGLE_REPO_DIR"
+    run "$WORKTREE_CMD" create stale-task --branch-prefix old/ --no-install
+    assert_success
+    rm -rf "${WORKTREES_DIR}/stale-task"
+    git init --quiet -b old/stale-task "${WORKTREES_DIR}/stale-task"
+
+    run "$WORKTREE_CMD" switch old/stale-task
+    rm -rf "${WORKTREES_DIR}/stale-task"
+    git -C "$SINGLE_REPO_DIR" worktree prune
+    git -C "$SINGLE_REPO_DIR" branch -D old/stale-task >/dev/null
+    assert_failure
+}
+
 @test "switch -: without shell integration fails with a hint" {
     cd "$SINGLE_REPO_DIR"
     run "$WORKTREE_CMD" switch -

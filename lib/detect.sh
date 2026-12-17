@@ -98,8 +98,8 @@ _registered_task_names() {
     local physical_base
     physical_base="$(cd "$worktrees_base" && pwd -P)"
 
-    local path branch
-    while IFS=$'\t' read -r path branch; do
+    local path repo_path branch
+    while IFS=$'\t' read -r path repo_path branch; do
         # Stale registrations (directory removed by hand) are not tasks.
         [ -e "${path}/.git" ] || continue
         worktree_path_to_task "$path" "$worktrees_base" "$physical_base" "$single" || true
@@ -176,8 +176,9 @@ is_task_dir() {
     return 1
 }
 
-# Print "<worktree path>\t<branch>" for every worktree registered in the
-# project's repositories, one per line; <branch> is empty for a detached HEAD.
+# Print "<worktree path>\t<repository path>\t<branch>" for every worktree
+# registered in the project's repositories, one per line; <repository path> is
+# the repository it is registered in, <branch> is empty for a detached HEAD.
 # Paths are those git records (absolute, symlinks resolved). One
 # `git worktree list` per repository, so this is cheap even with many
 # worktrees. Registrations can be stale: callers must check the directory.
@@ -193,14 +194,32 @@ list_registered_worktrees() {
                 "worktree "*) path="${line#worktree }" ;;
                 "branch refs/heads/"*) branch="${line#branch refs/heads/}" ;;
                 "")
-                    [ -n "$path" ] && printf '%s\t%s\n' "$path" "$branch"
+                    [ -n "$path" ] && printf '%s\t%s\t%s\n' "$path" "${project_root}/${repo}" "$branch"
                     path="" branch=""
                     ;;
             esac
         done < <(git -C "${project_root}/${repo}" worktree list --porcelain 2>/dev/null || true)
-        [ -n "$path" ] && printf '%s\t%s\n' "$path" "$branch"
+        [ -n "$path" ] && printf '%s\t%s\t%s\n' "$path" "${project_root}/${repo}" "$branch"
     done
     return 0
+}
+
+# Return 0 if <path> is a worktree of the repository at <repo_path>, i.e. both
+# share the same git common directory. A registration can outlive its
+# directory, which may then be re-created as an unrelated repository (even on
+# the same branch name); this tells the two apart. Forks git, so call it only
+# for a few candidates, not for every worktree.
+worktree_belongs_to_repo() {
+    local path="$1"
+    local repo_path="$2"
+
+    local common expected
+    common="$(git -C "$path" rev-parse --git-common-dir 2>/dev/null)" || return 1
+    expected="$(git -C "$repo_path" rev-parse --git-common-dir 2>/dev/null)" || return 1
+    # rev-parse may print a path relative to -C; compare physical paths.
+    common="$(cd "$path" && cd "$common" && pwd -P)" || return 1
+    expected="$(cd "$repo_path" && cd "$expected" && pwd -P)" || return 1
+    [ "$common" = "$expected" ]
 }
 
 # Get the main (bare) repository path for a given worktree repo directory

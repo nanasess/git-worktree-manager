@@ -134,13 +134,15 @@ find_tasks_by_branch() {
     local single=false
     is_single_repo && single=true
 
-    local matches=() seen=" " path b task_name
-    while IFS=$'\t' read -r path b; do
+    local matches=() seen=" " path repo_path b task_name
+    while IFS=$'\t' read -r path repo_path b; do
         [ "$b" = "$branch" ] || continue
         task_name="$(worktree_path_to_task "$path" "$worktrees_base" "$physical_base" "$single")" || continue
         # Confirm with the directory itself: a stale registration (directory
-        # removed by hand, possibly re-created as an unrelated repository)
-        # must not match. Only the few candidates are checked, not every task.
+        # removed by hand, possibly re-created as an unrelated repository on
+        # any branch) must not match. Only the few candidates are checked,
+        # not every task.
+        worktree_belongs_to_repo "$path" "$repo_path" || continue
         [ "$(git -C "$path" branch --show-current 2>/dev/null || true)" = "$branch" ] || continue
         case "$seen" in
             *" ${task_name} "*) ;;
