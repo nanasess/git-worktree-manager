@@ -128,40 +128,25 @@ find_tasks_by_branch() {
     local worktrees_base
     worktrees_base="$(get_worktrees_base)"
     [ -d "$worktrees_base" ] || return 1
-    # git records worktree paths with symlinks resolved (e.g. /var ->
-    # /private/var on macOS), so compare against the physical base too.
     local physical_base
     physical_base="$(cd "$worktrees_base" && pwd -P)"
 
     local single=false
     is_single_repo && single=true
 
-    local matches=() seen=" " line path b relative task_name
-    while IFS= read -r line; do
-        path="${line% *}"
-        b="${line##* }"
+    local matches=() seen=" " path b task_name
+    while IFS=$'\t' read -r path b; do
         [ "$b" = "$branch" ] || continue
-        case "$path" in
-            "${physical_base}/"*) relative="${path#"${physical_base}"/}" ;;
-            "${worktrees_base}/"*) relative="${path#"${worktrees_base}"/}" ;;
-            *) continue ;;
-        esac
+        task_name="$(worktree_path_to_task "$path" "$worktrees_base" "$physical_base" "$single")" || continue
         # Confirm with the directory itself: a stale registration (directory
         # removed by hand, possibly re-created as an unrelated repository)
         # must not match. Only the few candidates are checked, not every task.
         [ "$(git -C "$path" branch --show-current 2>/dev/null || true)" = "$branch" ] || continue
-        if [ "$single" = true ]; then
-            task_name="$relative"
-        else
-            # Multi repo: <task>/<sub-repo>.
-            case "$relative" in */*) ;; *) continue ;; esac
-            task_name="${relative%/*}"
-        fi
         case "$seen" in
             *" ${task_name} "*) ;;
             *) matches+=("$task_name"); seen+="${task_name} " ;;
         esac
-    done < <(list_worktree_branches)
+    done < <(list_registered_worktrees)
 
     [ ${#matches[@]} -eq 0 ] && return 1
     printf '%s\n' "${matches[@]}"

@@ -123,6 +123,36 @@ teardown_file() {
     [ "$output" = "feature/slash-test" ]
 }
 
+# A task created inside another task's directory ("nest/child" inside "nest",
+# with a branch prefix so the git refs do not clash)
+# is not reached by the filesystem walk, which stops at "nest"; it must still
+# be listed and resolvable through the worktrees registered in git.
+@test "list --names-only: lists a task created inside another task" {
+    cd "$SINGLE_REPO_DIR"
+    run "$WORKTREE_CMD" create nest --no-install
+    assert_success
+    run "$WORKTREE_CMD" create nest/child --branch-prefix child/ --no-install
+    assert_success
+
+    run "$WORKTREE_CMD" list --names-only
+    assert_success
+    [ "$output" = "$(printf 'feature/slash-test\nnest\nnest/child')" ]
+
+    run "$WORKTREE_CMD" switch nest/child
+    assert_success
+    assert_output "${WORKTREES_DIR}/nest/child"
+}
+
+@test "cleanup: removes nested tasks" {
+    cd "$SINGLE_REPO_DIR"
+    run "$WORKTREE_CMD" cleanup nest/child --force --delete-branches
+    assert_success
+    run "$WORKTREE_CMD" cleanup nest --force --delete-branches
+    assert_success
+    run "$WORKTREE_CMD" list --names-only
+    [ "$output" = "feature/slash-test" ]
+}
+
 # switch: resolution prints the worktree path on stdout (the shell function
 # installed by `shell-init` is what turns that into a real `cd`).
 @test "switch: exact name resolves to worktree path" {

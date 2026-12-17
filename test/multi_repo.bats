@@ -92,6 +92,23 @@ teardown_file() {
     [ "$output" = "$(printf 'test-task\ntest-task2')" ]
 }
 
+# A task created inside another task's directory is not reached by the
+# filesystem walk; it must still be listed via the registered worktrees.
+@test "list --names-only: lists a task created inside another task" {
+    cd "$MULTI_REPO_DIR"
+    run "$WORKTREE_CMD" create test-task/child --branch-prefix child/ --no-install
+    assert_success
+
+    run "$WORKTREE_CMD" list --names-only
+    assert_success
+    [ "$output" = "$(printf 'test-task\ntest-task/child\ntest-task2')" ]
+
+    run "$WORKTREE_CMD" cleanup test-task/child --force --delete-branches
+    assert_success
+    run "$WORKTREE_CMD" list --names-only
+    [ "$output" = "$(printf 'test-task\ntest-task2')" ]
+}
+
 # switch: in a multi-repo project, resolution lands on the task directory
 # (the worktree's project root), not on an individual sub-repo.
 @test "switch: resolves to the task directory in a multi-repo project" {

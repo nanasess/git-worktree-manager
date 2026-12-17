@@ -81,7 +81,55 @@ list_all_task_names() {
     local single=false
     is_single_repo && single=true
 
-    _collect_task_dirs "$worktrees_base" "" "$single" 1 | LC_ALL=C sort
+    {
+        _collect_task_dirs "$worktrees_base" "" "$single" 1
+        _registered_task_names "$worktrees_base" "$single"
+    } | LC_ALL=C sort -u
+}
+
+# Print the task names of the worktrees registered in the project's
+# repositories, one per line. The filesystem walk stops at the first task
+# directory, so this is what surfaces a task created inside another task's
+# directory (e.g. "feature/child" inside "feature") without scanning the
+# working trees themselves.
+_registered_task_names() {
+    local worktrees_base="$1"
+    local single="$2"
+    local physical_base
+    physical_base="$(cd "$worktrees_base" && pwd -P)"
+
+    local path branch
+    while IFS=$'\t' read -r path branch; do
+        # Stale registrations (directory removed by hand) are not tasks.
+        [ -e "${path}/.git" ] || continue
+        worktree_path_to_task "$path" "$worktrees_base" "$physical_base" "$single" || true
+    done < <(list_registered_worktrees)
+}
+
+# Print the task name for a registered worktree <path>, or return 1 when the
+# path is not under the worktrees base. git records worktree paths with
+# symlinks resolved (e.g. /var -> /private/var on macOS), so the physical base
+# is matched as well as the logical one.
+worktree_path_to_task() {
+    local path="$1"
+    local worktrees_base="$2"
+    local physical_base="$3"
+    local single="$4"
+
+    local relative
+    case "$path" in
+        "${physical_base}/"*) relative="${path#"${physical_base}"/}" ;;
+        "${worktrees_base}/"*) relative="${path#"${worktrees_base}"/}" ;;
+        *) return 1 ;;
+    esac
+
+    if [ "$single" = true ]; then
+        printf '%s\n' "$relative"
+    else
+        # Multi repo: <task>/<sub-repo>.
+        case "$relative" in */*) ;; *) return 1 ;; esac
+        printf '%s\n' "${relative%/*}"
+    fi
 }
 
 # Directory depth (relative to the worktrees base) up to which task directories
@@ -128,23 +176,31 @@ is_task_dir() {
     return 1
 }
 
-# Print "<worktree path> <branch>" for every worktree of the project's
-# repositories that has a branch checked out, one per line. Paths are those
-# git records (absolute, symlinks resolved). One `git worktree list` per
-# repository, so this is cheap even with many worktrees.
-list_worktree_branches() {
+# Print "<worktree path>\t<branch>" for every worktree registered in the
+# project's repositories, one per line; <branch> is empty for a detached HEAD.
+# Paths are those git records (absolute, symlinks resolved). One
+# `git worktree list` per repository, so this is cheap even with many
+# worktrees. Registrations can be stale: callers must check the directory.
+list_registered_worktrees() {
     local project_root
     project_root="$(get_project_root)"
 
-    local repo line path=""
+    local repo line path branch
     for repo in $(list_git_repos); do
+        path="" branch=""
         while IFS= read -r line; do
             case "$line" in
                 "worktree "*) path="${line#worktree }" ;;
-                "branch refs/heads/"*) printf '%s %s\n' "$path" "${line#branch refs/heads/}" ;;
+                "branch refs/heads/"*) branch="${line#branch refs/heads/}" ;;
+                "")
+                    [ -n "$path" ] && printf '%s\t%s\n' "$path" "$branch"
+                    path="" branch=""
+                    ;;
             esac
         done < <(git -C "${project_root}/${repo}" worktree list --porcelain 2>/dev/null || true)
+        [ -n "$path" ] && printf '%s\t%s\n' "$path" "$branch"
     done
+    return 0
 }
 
 # Get the main (bare) repository path for a given worktree repo directory
