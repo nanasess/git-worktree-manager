@@ -147,6 +147,23 @@ teardown_file() {
     assert_output --partial "feature/slash-test"
 }
 
+# Regression: a worktree directory removed by hand and re-created as an
+# unrelated repository leaves a stale registration in the main repo. Its old
+# branch must not resolve to the re-created directory.
+@test "switch: stale worktree registration does not match a re-created dir" {
+    cd "$SINGLE_REPO_DIR"
+    run "$WORKTREE_CMD" create stale-task --branch-prefix old/ --no-install
+    assert_success
+    rm -rf "${WORKTREES_DIR}/stale-task"
+    git init --quiet -b new "${WORKTREES_DIR}/stale-task"
+
+    run "$WORKTREE_CMD" switch old/stale-task
+    rm -rf "${WORKTREES_DIR}/stale-task"
+    git -C "$SINGLE_REPO_DIR" worktree prune
+    git -C "$SINGLE_REPO_DIR" branch -D old/stale-task >/dev/null
+    assert_failure
+}
+
 @test "switch -: without shell integration fails with a hint" {
     cd "$SINGLE_REPO_DIR"
     run "$WORKTREE_CMD" switch -

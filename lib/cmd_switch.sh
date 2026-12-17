@@ -146,8 +146,10 @@ find_tasks_by_branch() {
             "${worktrees_base}/"*) relative="${path#"${worktrees_base}"/}" ;;
             *) continue ;;
         esac
-        # Stale entries (directory removed by hand) are not worktrees anymore.
-        [ -d "$path" ] || continue
+        # Confirm with the directory itself: a stale registration (directory
+        # removed by hand, possibly re-created as an unrelated repository)
+        # must not match. Only the few candidates are checked, not every task.
+        [ "$(git -C "$path" branch --show-current 2>/dev/null || true)" = "$branch" ] || continue
         if [ "$single" = true ]; then
             task_name="$relative"
         else
