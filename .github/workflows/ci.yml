@@ -34,6 +34,8 @@ jobs:
           echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
       - name: Run single-repo tests
         run: ./test/bats/bin/bats test/single_repo.bats
+      - name: Run list --merged tests
+        run: ./test/bats/bin/bats test/list_merged.bats
 
   test-multi-repo:
     runs-on: ${{ matrix.os }}

@@ -3,22 +3,19 @@
 # cmd_list.sh - list subcommand
 #
 
-# Detect whether <branch> in <repo_dir> corresponds to a merged GitHub PR.
-# Uses `gh pr list --state merged` so squash/rebase merges are caught too.
+# Detect whether the worktree <repo_dir>, with <branch> checked out, is the
+# head of a merged GitHub PR. Asking GitHub (rather than `git branch --merged`)
+# catches squash/rebase merges too.
 # Returns 0 if merged, 1 otherwise (incl. gh unavailable, non-GitHub remote,
 # auth/network errors, or no matching PR). All failures are silent so the
 # list output stays clean.
 #
-# Per-repo cache: a single `worktree list` invocation can ask about dozens
-# of worktree branches across the same handful of GitHub repos. Calling
-# `gh pr list` once per branch turns a sub-second listing into ~50s on a
-# real multi-repo project. We cache the headRefNames of the 100 most
-# recent merged PRs per `<owner>/<repo>` so subsequent lookups are local
-# string matches. The 100 cap is fine for display purposes; older merged
-# branches may be missed, which is acceptable for a status label.
+# A match needs both the branch name and the commit: HEAD must be one of the
+# PR's commits. The name alone is not enough, because the result is piped into
+# `worktree cleanup`: a worktree with commits added after the merge, or an
+# unrelated fork PR with the same branch name (e.g. "main"), must not match.
 #
-# parse_github_remote_url is defined in cmd_checkout.sh; both libraries are
-# sourced by the worktree entrypoint, so cross-module calls are safe.
+# The lookup is cached per git repository, see _load_merged_pr_commits.
 is_branch_merged_via_gh() {
     local repo_dir="$1"
     local branch="$2"
@@ -26,51 +23,111 @@ is_branch_merged_via_gh() {
     [ -z "$branch" ] && return 1
     command -v gh >/dev/null 2>&1 || return 1
 
-    # Lazily declare the module-scoped cache. Bash 4.2+ supports `-gA`.
-    if ! declare -p __merged_branches_cache >/dev/null 2>&1; then
-        declare -gA __merged_branches_cache
+    # Lazily declare the module-scoped caches. Bash 4.2+ supports `-gA`.
+    if ! declare -p __merged_commits_cache >/dev/null 2>&1; then
+        declare -gA __merged_commits_loaded
+        declare -gA __merged_commits_cache
     fi
 
-    local remotes
-    remotes="$(git -C "$repo_dir" remote 2>/dev/null)" || return 1
-    [ -z "$remotes" ] && return 1
+    # All worktrees of a repository share one common dir (may be relative).
+    local common_dir head_oid
+    common_dir="$(cd "$repo_dir" 2>/dev/null \
+        && cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null \
+        && pwd -P)" || return 1
+    head_oid="$(git -C "$repo_dir" rev-parse --verify --quiet HEAD 2>/dev/null)" || return 1
 
-    # Prefer origin, then fall back to other remotes (fork/upstream setups).
-    local ordered_remotes=""
-    if echo "$remotes" | grep -qx "origin"; then
-        ordered_remotes+=$'origin\n'
+    if [ -z "${__merged_commits_loaded[$common_dir]+_}" ]; then
+        __merged_commits_loaded[$common_dir]=1
+        _load_merged_pr_commits "$repo_dir" "$common_dir"
     fi
-    ordered_remotes+="$(echo "$remotes" | grep -vx "origin" || true)"
 
-    local owner="" repo=""
+    # Neither branch names nor object ids can contain a space.
+    [ -n "${__merged_commits_cache["$common_dir $branch $head_oid"]+_}" ]
+}
+
+# Print the "<owner> <repo>" pairs whose PRs decide the merged state, one per
+# line. In fork workflows (origin=fork, upstream=canonical) PRs are merged
+# upstream, while others may live on the fork itself, so both are printed.
+# Without either, the first remote pointing to GitHub is used.
+_merged_pr_repos() {
+    local repo_dir="$1"
+    local remote_name url parsed printed=""
+
+    for remote_name in upstream origin; do
+        url="$(git -C "$repo_dir" remote get-url "$remote_name" 2>/dev/null)" || continue
+        parsed="$(parse_github_remote_url "$url" 2>/dev/null)" || continue
+        [ "$parsed" = "$printed" ] && continue
+        echo "$parsed"
+        printed="$parsed"
+    done
+    [ -n "$printed" ] && return 0
+
     while IFS= read -r remote_name; do
         [ -z "$remote_name" ] && continue
-        local url
         url="$(git -C "$repo_dir" remote get-url "$remote_name" 2>/dev/null)" || continue
-        local parsed
         parsed="$(parse_github_remote_url "$url" 2>/dev/null)" || continue
-        read -r owner repo <<< "$parsed"
-        break
-    done <<< "$ordered_remotes"
+        echo "$parsed"
+        return 0
+    done < <(git -C "$repo_dir" remote 2>/dev/null)
+    return 0
+}
 
-    [ -z "$owner" ] || [ -z "$repo" ] && return 1
+# Fill __merged_commits_cache with the commits of every merged PR whose head
+# branch is checked out in one of the repository's worktrees.
+#
+# Calling gh once per branch would turn a sub-second listing into ~50s on a
+# real project, and listing the latest N merged PRs misses older ones in busy
+# repositories. Instead, all branches are looked up by name in batches, using
+# one aliased GraphQL field per branch, so the cost depends on the number of
+# worktrees and not on the number of PRs.
+_load_merged_pr_commits() {
+    local repo_dir="$1"
+    local cache_prefix="$2"
+    local batch_size=50
 
-    local cache_key="${owner}/${repo}"
-    if [ -z "${__merged_branches_cache[$cache_key]+_}" ]; then
-        # One network call per GitHub repo. `--head` is intentionally omitted:
-        # we filter on the client side via string match, which lets the cache
-        # answer every branch lookup for this repo without extra requests.
-        # False positives from same-name fork PRs are possible in theory but
-        # rare in practice.
-        local merged_list
-        merged_list="$(gh pr list --repo "$cache_key" --state merged --limit 100 \
-            --json headRefName --jq '.[].headRefName' 2>/dev/null)" || merged_list=""
-        # Wrap with leading/trailing spaces so the glob match below treats
-        # branch names as whole words.
-        __merged_branches_cache[$cache_key]=" $(echo "$merged_list" | tr '\n' ' ')"
-    fi
+    local branches=() line
+    while IFS= read -r line; do
+        case "$line" in
+            "branch refs/heads/"*) branches+=("${line#branch refs/heads/}") ;;
+        esac
+    done < <(git -C "$repo_dir" worktree list --porcelain 2>/dev/null)
+    [ ${#branches[@]} -eq 0 ] && return 0
 
-    [[ "${__merged_branches_cache[$cache_key]}" == *" ${branch} "* ]]
+    # The requests run in parallel, each writing to its own file so that their
+    # lines cannot interleave.
+    local out_dir
+    out_dir="$(mktemp -d)" || return 0
+
+    local owner repo start n=0
+    while read -r owner repo; do
+        [ -z "$repo" ] && continue
+        for ((start = 0; start < ${#branches[@]}; start += batch_size)); do
+            local fields="" i=0 b
+            for b in "${branches[@]:start:batch_size}"; do
+                # Git forbids backslashes in ref names, but allows quotes.
+                b="${b//\"/\\\"}"
+                fields+="b${i}: pullRequests(headRefName: \"${b}\", states: MERGED, first: 10, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { headRefName commits(last: 100) { nodes { commit { oid } } } } } "
+                i=$((i + 1))
+            done
+
+            gh api graphql \
+                -f owner="$owner" -f repo="$repo" \
+                -f query="query(\$owner: String!, \$repo: String!) { repository(owner: \$owner, name: \$repo) { ${fields}} }" \
+                --jq '.data.repository[].nodes[] | .headRefName as $ref | .commits.nodes[] | "\($ref) \(.commit.oid)"' \
+                >"${out_dir}/${n}" 2>/dev/null </dev/null &
+            n=$((n + 1))
+        done
+    done < <(_merged_pr_repos "$repo_dir")
+    wait || true
+
+    local head_ref oid
+    while read -r head_ref oid; do
+        # A failed request may leave an error body behind; keep only object ids.
+        [[ "$oid" =~ ^[0-9a-f]{40,64}$ ]] || continue
+        __merged_commits_cache["$cache_prefix $head_ref $oid"]=1
+    done < <(cat "$out_dir"/* 2>/dev/null)
+    rm -rf "$out_dir"
+    return 0
 }
 
 # Return 0 if any sub-repo under <task_dir> has a merged head branch.

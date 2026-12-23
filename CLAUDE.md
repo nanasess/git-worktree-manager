@@ -41,6 +41,8 @@ worktree completion <bash|zsh>
 
 `worktree list --merged --names-only` の出力は `worktree cleanup` の stdin にそのままパイプ可能 (1 行 1 task name)。マージ済み worktree をまとめて削除する用途で使う。`list --merged` は any-merged (1 つでもマージ済み sub-repo を含む) 判定で、`cleanup --merged` の all-merged 判定とは仕様が異なるため、パイプ削除時は未マージ sub-repo まで巻き込んで消える点に注意。
 
+`list` のマージ判定 (`is_branch_merged_via_gh`) は `upstream` と `origin` の両方の PR を見る (fork 運用では PR は upstream でマージされるため)。「直近 N 件のマージ済み PR」を取ると活発なリポジトリで古い PR が漏れるので、worktree にあるブランチ名だけを GraphQL のエイリアスで 50 件ずつまとめて引く。結果は `cleanup` に渡るため、ブランチ名の一致だけでなく HEAD が PR のコミットに含まれることも条件とする (マージ後の追加コミットや、同名ブランチの別 PR を除外する)。テストは偽の `gh` を使う `test/list_merged.bats`。
+
 `worktree checkout <URL>` は GitHub の Issue/PR URL を受け付け、
 - Issue URL: `issue-<N>` というタスク名で worktree とブランチを作成
 - PR URL: `pr-<N>` というタスクディレクトリに、PR の head ブランチ名そのままのローカルブランチで worktree を作成
