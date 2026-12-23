@@ -83,6 +83,9 @@ _merged_pr_repos() {
 _load_merged_pr_commits() {
     local repo_dir="$1"
     local cache_prefix="$2"
+    # GitHub limits a query to 500,000 nodes. The query below needs up to
+    # 50 branches * 50 PRs * 100 commits = 250,000. Not paginated on purpose:
+    # beyond these limits a merged worktree is merely not listed.
     local batch_size=50
 
     local branches=() line
@@ -106,7 +109,7 @@ _load_merged_pr_commits() {
             for b in "${branches[@]:start:batch_size}"; do
                 # Git forbids backslashes in ref names, but allows quotes.
                 b="${b//\"/\\\"}"
-                fields+="b${i}: pullRequests(headRefName: \"${b}\", states: MERGED, first: 10, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { headRefName commits(last: 100) { nodes { commit { oid } } } } } "
+                fields+="b${i}: pullRequests(headRefName: \"${b}\", states: MERGED, first: 50, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { headRefName commits(last: 100) { nodes { commit { oid } } } } } "
                 i=$((i + 1))
             done
 

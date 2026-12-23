@@ -144,7 +144,7 @@ Each repository line may carry status labels:
 | `[untracked]` | One or more files are not tracked by git |
 | `[merged]` | HEAD is a commit of a merged GitHub PR with the same head branch (looked up via `gh`, so squash/rebase merges are caught). Both `upstream` and `origin` are checked, so PRs merged upstream from a fork are recognized. Branches with commits added after the merge are not labeled |
 
-The `[merged]` label requires the [`gh` CLI](https://cli.github.com/) to be installed and authenticated against the remote; it is silently skipped when `gh` is missing, the remote is not GitHub, or the API call fails.
+The `[merged]` label requires the [`gh` CLI](https://cli.github.com/) to be installed and authenticated against the remote; it is silently skipped when `gh` is missing, the remote is not GitHub, or the API call fails. The lookup sends the branch names checked out in the repository's worktrees to the GitHub API.
 
 | Option | Description |
 |---|---|
